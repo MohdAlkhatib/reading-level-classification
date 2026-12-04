@@ -1,0 +1,302 @@
+\documentclass[11pt]{article}
+
+\usepackage[final]{acl}
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\IfFileExists{inconsolata.sty}{\usepackage{inconsolata}}{\renewcommand{\ttdefault}{lmtt}}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{url}
+
+\newcommand{\repourl}{\url{https://github.com/MohdAlkhatib/reading-level-classification}}
+
+\title{How Far Do Hand-Built Linguistic Features Go?\\Reading-Level Classification on OneStopEnglish\\under Article-Grouped Evaluation}
+
+\author{Mohammed Alkhatib \\ \texttt{maa9782} \And
+        Alpartun Gunhan \\ \texttt{ag10195} \And
+        Jason Legarda \\ \texttt{jsl10058}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We ask whether interpretable linguistic features that we implement ourselves can classify news texts as elementary, intermediate or advanced better than a readability formula, and which features carry the signal. On OneStopEnglish, with all three versions of each article kept together in the main evaluation, a logistic regression over 27 features in six groups reaches 71.3\% accuracy in cross-validation and 70.2\% on a held-out test set, 14--20 percentage points above Flesch-Kincaid, with no statistically clear difference from a character n-gram SVM. Sentence length and syntax are the strongest groups alone; removing vocabulary gives the clearest evidence of a performance loss. Errors concentrate on the intermediate level, and Flesch-Kincaid scores vary more between articles than between levels. Contrary to our expectation, ordinary stratified folds push the character n-gram model below chance. Its accuracy falls as more of a text's sibling versions, which always carry a different label, appear in training, and almost all of its errors predict a sibling's label. Ranking the versions of one article is near-trivial (98--100\% even for text length alone), while ranking texts across articles is not. We also identify and repair two corpus defects, including intermediate files with non-ASCII characters stripped, which provide a potential label shortcut, and release the cleaned corpus, splits and code.
+\end{abstract}
+
+\section{Introduction}
+
+Choosing reading material at the right level is a daily task for language teachers, and automatic readability assessment promises to help. Classic formulas such as Flesch-Kincaid \citep{kincaid1975derivation} use two surface counts---sentence length and syllables per word---while machine-learned systems combine many linguistic features \citep{schwarm2005reading,feng2010comparison} or learn representations from the text directly \citep{martinc2021supervised,lee2021pushing}.
+
+OneStopEnglish \citep{vajjala2018onestop} is a standard benchmark for this task: 189 news articles, each rewritten by teachers at elementary, intermediate and advanced level. Because the three versions of an article share topic, names and much of their vocabulary, the way the corpus is split matters. If one version is in training and another in testing, a model might recognise the article instead of judging its level. Published results use 5-fold splits stratified by level \citep{martinc2021supervised,lee2021pushing} or do not describe their folds \citep{vajjala2018onestop}, and none report keeping an article's versions together.
+
+We ask whether interpretable features that we implement ourselves can classify a text's level better than a readability formula, and which features carry the signal, under evaluation that keeps every article on one side of every split. Our contributions are:
+\begin{itemize}
+\setlength\itemsep{0pt}
+\item We document two problems in the public release of OneStopEnglish---intermediate files with all non-ASCII characters stripped, which creates a potential label shortcut through punctuation, and a duplicated text---and release a cleaned version with fixed article-grouped splits and all code (see Code and Data Availability).
+\item We compare 27 hand-built features in six groups with length, Flesch-Kincaid and character n-gram baselines, with ablations and article-level bootstrap confidence intervals.
+\item We show that ordinary stratified folds substantially reduce character n-gram accuracy on our cleaned corpus, and that this drop grows with the number of differently labelled sibling versions in training.
+\item We show that ordering the versions of one article is close to trivial (about 99\% for every method), whereas three-way classification and cross-article ranking are harder.
+\end{itemize}
+
+\section{Related Work}
+
+Feature-based readability assessment has a long history. \citet{schwarm2005reading} combined traditional, syntactic and language-model features in SVMs; \citet{feng2010comparison} systematically compared discourse, language-model, parse-based, POS and shallow features on graded texts for children. \citet{vajjala2018onestop} introduced OneStopEnglish and reported 58.5\% accuracy for 10 traditional formula scores, 67.2\% for word-based features, 72.5\% for lexical variation and POS ratios, 73.9\% for syntactic features, 77.3\% for character n-grams and 78.1\% for all 155 features in an SVM. Neural models vary: \citet{martinc2021supervised} report 67.4\% for fine-tuned BERT and 78.7\% for a hierarchical attention network, and \citet{lee2021pushing} reach 77.8\% with logistic regression over 255 handcrafted features and 99.0\% with a hybrid of RoBERTa and a random forest. Their standalone RoBERTa and BART models also reach 96.5\% and 96.8\%, respectively. These numbers come from different protocols and feature sets, so we treat them as reference points rather than directly comparable benchmarks.
+
+\citet{vajjala2018onestop} suggested pairwise ranking as future work, and \citet{lee2022neural} developed a neural pairwise ranking model for readability. \citet{lee2023prompt} use sequence-to-sequence transformers for pairwise readability assessment and report 97.8\% for the Flesch-Kincaid baseline on OneStopEnglish. They split their data 6:2:2 by random shuffling and do not report grouping pairs by article. We study a simpler, interpretable feature-difference ranker and compare within-article and cross-article ranking under article-grouped evaluation.
+
+\section{Data}
+\label{sec:data}
+
+OneStopEnglish \citep{vajjala2018onestop} contains 189 news articles from \textit{The Guardian}, each rewritten by teachers at onestopenglish.com at three levels (elementary, intermediate, advanced) for adult learners of English: 567 texts, 189 per level. We use the \texttt{Texts-SeparatedByReadingLevel} files from the public OneStopEnglish repository, commit \texttt{37f8db3} (February 2019, the latest commit at the time of our experiments).\footnote{\url{https://github.com/nishkalavallabhi/OneStopEnglishCorpus}}
+
+\paragraph{Corpus problems.}
+Inspecting the release before any modelling, we found two problems not discussed in the studies reviewed in this paper.
+\textbf{(1) The intermediate files are damaged.} Every non-ASCII character---curly quotes, apostrophes, \pounds, accented letters---has been deleted from the 189 top-level intermediate files (\textit{what's} $\rightarrow$ \textit{whats}), and each begins with a line reading ``Intermediate''. The elementary and advanced files are intact (about 8 non-ASCII characters per 1,000 against 0 for intermediate). These differences provide potential shortcuts for class prediction, particularly for a character n-gram model. We do not quantify their effect on accuracy here. The folder also contains an undamaged nested copy (\texttt{Int-Txt/Int-Txt/}) whose wording matches the authors' CSV export; we use it.
+\textbf{(2) One text is duplicated.} \texttt{Royal Baby-ele.txt} is byte-identical to \texttt{Skydiver-ele.txt}; we rebuild the real elementary Royal Baby text from the CSV export (a procedure that reproduces the \texttt{.txt} files of other articles with a median token similarity of 1.00).
+
+\paragraph{Cleaning.}
+All texts are decoded (UTF-8 with or without BOM, one cp1252 file), Unicode NFKC-normalised (expanding PDF ligatures such as \textit{fi} to their constituent letters; these occur only in elementary and advanced texts), curly quotes are mapped to ASCII, soft hyphens are removed, whitespace is collapsed and paragraph breaks kept. We do not lowercase or remove stop words or punctuation; those choices belong to the feature extractors. After cleaning, mean length is 520, 662 and 805 words for the three levels.
+
+\paragraph{Article-grouped splits.}
+The three versions of an article share topic, names and much vocabulary, so all three go to the same side of every split in our main evaluation, with the file name (minus its level suffix) as the group ID. As a check for possible cross-group duplication, we measured TF-IDF cosine similarity between differently named articles; the maximum was 0.35. This supports the grouping, although it does not rule out all related stories. We hold out 38 randomly chosen articles (114 texts) as a test set, used once at the end. The remaining 151 articles (453 texts) are split into 5 folds with scikit-learn's \texttt{GroupKFold} \citep{pedregosa2011scikit}; model development and selection use only the development articles. For the split check (\S\ref{sec:split}) we also build ordinary \texttt{StratifiedKFold} folds over the same 453 texts: under these, 98\% of validation texts have another version of their article in the training data. All random choices (test articles, folds, inner CV, bootstrap) use seed 42; Appendix~\ref{app:repro} lists the remaining settings.
+
+\section{Method}
+\label{sec:method}
+
+\subsection{Systems}
+
+\paragraph{Baselines.}
+(1) \textbf{Majority class}, 33.3\% since the classes are balanced.
+(2) \textbf{Length only}: the number of words (NLTK tokens containing letters, as defined below).
+(3) \textbf{Flesch-Kincaid}: we compute the grade level \citep{kincaid1975derivation} ourselves,
+\[ \textrm{FKGL} = 0.39\,\tfrac{\textrm{words}}{\textrm{sentences}} + 11.8\,\tfrac{\textrm{syllables}}{\textrm{words}} - 15.59, \]
+counting syllables with the CMU Pronouncing Dictionary in NLTK \citep{bird2009nltk} (97.3\% of word tokens covered) and a vowel-group rule for the rest (Appendix~\ref{app:features}). Both one-number baselines map the score to three levels with two cut-offs chosen to maximise training accuracy, searched exhaustively over all midpoints between observed values.
+
+\paragraph{Feature classifier (main system).}
+We implement 27 features in six groups (Table~\ref{tab:features}; exact definitions in Appendix~\ref{app:features}). Words are NLTK tokens containing letters; sentences come from the NLTK sentence splitter applied within paragraphs; POS tags and dependency parses from spaCy \texttt{en\_core\_web\_sm} 3.8 \citep{honnibal2020spacy}; word frequencies from \texttt{wordfreq} \citep{speer2022wordfreq}. Most features are averages, rates or ratios. The longest-sentence feature and sentence-length variability may also reflect document length; excluding raw word count does not eliminate all length-related information. Type-token ratio (TTR), the number of distinct word types divided by the number of word tokens, is computed on a fixed window (the first 100 words), with the mean segmental TTR over consecutive 100-word windows as a more stable variant. Raw word count is deliberately not a feature of the main system, to reduce reliance on how much content the editors cut. The classifier is a multinomial logistic regression on standardised features, with an L2 penalty and inverse regularisation strength $C \in \{0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1, 10\}$ selected by inner 5-fold article-grouped CV on each training split. Standardisation, like every other fitted step, is fitted on the training part of each split only.
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{4.55cm}@{}}
+\toprule
+Group & Features \\
+\midrule
+Word length (3) & mean syllables/word; \% words with 3+ syllables; mean characters/word \\
+Sentence length (3) & mean, maximum and SD of words/sentence \\
+Vocabulary (3) & \% words outside the 3,000 most frequent; mean Zipf frequency; \% words with Zipf $<3$ \\
+Lexical variation (8) & TTR of first 100 words; mean segmental TTR (100); noun, verb, adjective, adverb, proper-noun ratios; lexical density \\
+Syntax (5) & mean max dependency depth; clausal dependents (advcl, ccomp, csubj, csubjpass, acl, relcl) per sentence; passive-sentence rate; mean dependency distance; noun premodifiers per noun \\
+Discourse (5) & connectives per sentence, total and for contrast, cause, addition and time (47-item list we compiled, Appendix~\ref{app:connectives}) \\
+\bottomrule
+\end{tabular}
+\caption{The 27 features of the main system.}
+\label{tab:features}
+\end{table}
+
+\paragraph{Strong comparison.}
+A linear SVM over TF-IDF-weighted character 2- to 5-grams (sublinear term frequency, case preserved, minimum document frequency 2), the strongest single feature set of \citet{vajjala2018onestop}, with $C \in \{0.1, 1, 10, 100\}$ tuned as above. The TF-IDF vocabulary and weights are fitted on the training texts of each split.
+
+\subsection{Pairwise ranking}
+Each article gives three level pairs (E--I, I--A, E--A); presenting each in both orders gives 1,134 balanced examples across the full corpus, derived from 189 article groups. Following the feature-difference formulation, we standardise the 27 features on the training texts and train a logistic regression without intercept on the difference of the two vectors to predict whether the first text is harder ($C \in \{0.001, 0.01, 0.1, 1, 10\}$, tuned by inner grouped CV over articles). Pairs inherit their article's split and fold. We compare it with three rankers that need no pair training: the longer text, the higher Flesch-Kincaid grade, and the higher expected level $\sum_k k\,p(k \mid x)$ under the three-class model, where the ordered levels are represented by consecutive integers ($k = 0, 1, 2$). For these three rankers a tie between the two scores counts as half correct. Because within-article pairs turn out to be near ceiling, we also score unordered pairs of texts from different articles with different levels within each validation fold (13,230 pairs across the five folds) and within the held-out test set (4,218 pairs). These comparisons reuse texts and are not independent observations.
+
+\subsection{Evaluation}
+We report accuracy and macro-F1 from out-of-fold predictions on the 453 development texts, and accuracy and macro-F1 on the test set after retraining on all development articles. Because the three versions of an article are not independent, 95\% confidence intervals come from an article-level percentile bootstrap \citep{efron1993bootstrap}: 10,000 resamples of articles with replacement, keeping each article's texts together, with accuracy and macro-F1 recomputed on each resample. Differences between systems use the paired version (both systems scored on the same resampled articles). The ablation comparisons are exploratory; individual confidence intervals should not be interpreted as simultaneous evidence across all feature groups.
+
+\section{Results}
+\label{sec:results}
+
+\begin{table*}[t]
+\centering\small
+\input{tables/systems}
+\caption{Three-way classification accuracy and macro-F1 (\%). Dev: out-of-fold predictions over 453 texts (151 articles), with the SD of accuracy across the 5 folds. Test: 114 texts (38 articles), evaluated once; 95\% CIs from the article-level bootstrap. ``+ word count'' is a secondary system added after the dev ablation (\S\ref{sec:ablation}).}
+\label{tab:systems}
+\end{table*}
+
+\subsection{Features versus readability formulas}
+
+Table~\ref{tab:systems} answers our first question. The feature classifier reaches 71.3\% on the development folds and 70.2\% on the held-out test set. That is 19.6 points above Flesch-Kincaid on dev (paired 95\% CI [14.8, 24.5]) and 14.0 points above it on test ([3.5, 24.6]). Flesch-Kincaid is the weakest non-trivial system---weaker than counting words, which reaches 62--64\%. Raw length is a strong baseline on this corpus because editors cut content for the lower levels: the mean text shrinks from 805 words (advanced) to 520 (elementary). Our features beat length by 9.1 points on dev ([3.3, 14.8]) and 6.1 points on test, but the test difference is not significant ([$-$4.4, 16.7]); with 38 test articles, intervals are about $\pm$8 points wide.
+
+We find no statistically clear accuracy difference between the character n-gram SVM and the feature model (dev: +2.0 points, [$-$2.6, 6.6]; test: +3.5, [$-$5.3, 13.2]), but it gets there differently. It has substantially lower intermediate recall: on dev it labels 88 of 151 intermediate texts as advanced, and on test it gets 11 of 38 intermediate texts right, against 21 for the feature model. Its macro-F1 is therefore lower than its accuracy suggests (68.9 vs.\ 70.9 for the feature model on dev).
+
+Adding the raw word count to the 27 features raises accuracy to 77.7\% on dev ([+2.4, +10.4] over the main model) and 78.9\% on test, close to the reported accuracies of larger published feature-based systems (78.1\% and 77.8\%; \citealp{vajjala2018onestop,lee2021pushing}). We keep explicit document word count out of the main system by design (\S\ref{sec:method}): document length reflects the editing process in this corpus and need not correspond to linguistic difficulty in other settings.
+
+\subsection{Which features carry the signal}
+\label{sec:ablation}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/ablation.pdf}
+\caption{Feature-group ablation on the dev folds. Left: accuracy of each group alone (dotted line: chance; dashed: all 27 features). Right: change in accuracy when the group is removed from the full model. Error bars: 95\% article-level bootstrap CIs.}
+\label{fig:ablation}
+\end{figure*}
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\columnwidth}{!}{\input{tables/ablation}}
+\caption{Ablation on the dev folds (accuracy \%). $\Delta$: paired difference from the full model.}
+\label{tab:ablation}
+\end{table}
+
+Figure~\ref{fig:ablation} and Table~\ref{tab:ablation} answer our second question. On their own, \textbf{sentence length} (61.1\%) and \textbf{syntax} (59.2\%) are the strongest groups---three sentence-length features alone come about 10 points short of all 27. Lexical variation (53.4\%) and vocabulary (49.4\%) follow; word length (43.3\%) and discourse connectives (41.5\%) are weak alone, though all six are above chance.
+
+Removing any single group produces a relatively small drop, consistent with overlap among the groups: long sentences often have deep parses and more subordinate clauses. Only removing \textbf{vocabulary} produces a drop whose reported interval excludes zero ($-$3.8 points, [$-$6.8, $-$0.7]), providing the clearest evidence of complementary predictive information among the groups examined. Removing word length from the full model produces a smaller, uncertain drop ($-$1.3, [$-$3.8, 1.1]). This suggests limited additional value in the presence of the other features, but does not isolate the effect of word frequency specifically.
+
+The coefficients of the model trained on all dev articles (Table~\ref{tab:coef}) show the same picture, with a caveat: because the features are correlated, individual signs are conditional on the others. Words per sentence, sentence-length variability, parse depth and the share of words outside the 3,000 most frequent all point towards advanced. Subordinate clauses per sentence, which rise with level on their own (1.07 $\rightarrow$ 1.45 per sentence), get a negative coefficient once sentence length and depth are in the model. The largest advanced-minus-elementary coefficient contrast in absolute value belongs to the proper-noun ratio: names account for 7.4\% of tokens in elementary texts versus 6.8\% in advanced texts. One possible explanation is that elementary versions retain names while cutting surrounding elaboration.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\columnwidth}{!}{\input{tables/coefficients}}
+\caption{Largest standardised coefficients of the main model (trained on all dev texts, $C{=}0.3$), ordered by $|$Adv$-$Ele$|$.}
+\label{tab:coef}
+\end{table}
+
+\subsection{Do shared articles inflate scores?}
+\label{sec:split}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/splitcheck.pdf}
+\caption{Dev accuracy under article-grouped folds and ordinary stratified folds, where 98\% of validation texts have another version of their article in training.}
+\label{fig:split}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\columnwidth}{!}{\input{tables/splitcheck}}
+\caption{Split check (dev accuracy \%). $\Delta$: stratified minus grouped, paired bootstrap CI.}
+\label{tab:split}
+\end{table}
+
+We expected ordinary stratified folds to inflate scores, since a model could recognise an article whose other versions it saw in training. For the character n-gram SVM, the opposite happens (Figure~\ref{fig:split}, Table~\ref{tab:split}). Systems with almost no capacity to memorise---length and Flesch-Kincaid, which learn two cut-offs---move by $+$0.2 and $-$3.1 points, and the feature model moves by $-$3.1, with reported intervals including or touching zero. The character n-gram SVM collapses from 73.3\% to 25.8\% (117 of 453 texts correct), below chance.
+
+One possible explanation is a property of the corpus. In OneStopEnglish, an article's other versions always have a different label. A content-sensitive model may be pulled towards the labels of familiar training-set siblings, which are incorrect for the validation text. Because a text whose two siblings are both in training can only be mislabelled as one of them, we test this explanation by the number of training-set siblings, using the saved stratified-fold predictions. SVM accuracy is 66.7\% for the 9 texts with no sibling in training, 39.6\% for the 134 texts with one, and 18.7\% for the 310 texts with two. For texts with exactly one sibling in training, an error could equally predict the sibling's label or the remaining wrong label, yet 73 of 81 such errors (90\%) predict the sibling's label. Overall, 325 of the 336 errors (96.7\%) predict the label of a sibling in the training fold. Intermediate texts, whose two siblings are elementary and advanced, are affected most: 4 of 151 are classified correctly.
+
+In these experiments, cross-fold article overlap does not necessarily inflate accuracy and is associated with a large reduction for the character n-gram SVM. Whether this effect extends to previously published neural or hybrid models remains open. Article-grouped splits are appropriate for measuring generalisation to articles unseen during training.
+
+\subsection{Pairwise ranking}
+
+\begin{table*}[t]
+\centering\small
+\setlength{\tabcolsep}{4.5pt}
+\input{tables/ranking}
+\caption{Pairwise ranking accuracy (\%): how often the text with the higher dataset label is ranked above the text with the lower label. Same article: the 3 level pairs of each article, both orders. Different articles: every unordered pair of texts from different articles with different levels inside each fold (13,230 dev pairs, 4,218 test pairs). For the three rankers without pair training, ties count as half correct. E, I, A: elementary, intermediate, advanced.}
+\label{tab:ranking}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/ranking.pdf}
+\caption{Pairwise ranking accuracy by pair type on the dev folds, for pairs from the same article (left) and different articles (right).}
+\label{fig:ranking}
+\end{figure*}
+
+Ordering the versions of one article is nearly trivial (Table~\ref{tab:ranking}, Figure~\ref{fig:ranking}, left). Our feature-difference ranker orders 98.7\% of dev pairs correctly and every test pair, but so does simply choosing the longer text (98.8\% dev, 100\% test), and Flesch-Kincaid is close behind (97.8\%). Within an article, the underlying story is shared, although editors remove content; simplification almost always shortens the text. Thus length alone is highly informative, and this task offers little separation among the four methods evaluated here.
+
+Ranking texts from different articles is harder and reveals larger differences in observed accuracy (Figure~\ref{fig:ranking}, right). Ranking by the three-class model's expected level is best (89.3\% dev, 91.6\% test), ahead of our pairwise ranker (85.0\%, 88.5\%), word count (83.3\%, 87.2\%) and Flesch-Kincaid (75.7\%, 82.1\%). A possible explanation is that a ranker trained only on same-article pairs learns changes associated with editorial simplification, whereas the three-class model learns differences across articles. Intermediate--advanced pairs are hardest for every method on the dev folds (80.3\% at best), consistent with the classification confusions below.
+
+\section{Error Analysis}
+\label{sec:errors}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/confusion.pdf}
+\caption{Confusion matrices of the main model (counts and row percentages).}
+\label{fig:confusion}
+\end{figure}
+
+As expected, confusions concentrate on the middle level (Figure~\ref{fig:confusion}). Of the 130 dev errors, 123 (95\%) involve intermediate as the true or predicted level; elementary and advanced are confused only 7 times on dev and never on test. Intermediate recall is 53\% on dev and 55\% on test, against 76--85\% for the outer levels.
+
+To see why, we read misclassified texts alongside the features that pushed the model toward the wrong class (each feature's standardised value times the difference between the coefficients of the predicted and true classes). One pattern suggests that reading levels may be partly relative to the article. Some stories appear more linguistically demanding than others. We decompose the variation of the Flesch-Kincaid grade over all 567 texts with a two-way additive decomposition of sums of squares, which is exact because the article $\times$ level design is balanced: 61\% of the total sum of squares lies between articles, 31\% between levels, and the remaining 8\% is residual. Also, 29\% of advanced texts score below the median intermediate text. These figures describe variation in a readability proxy, not direct measurements of human comprehension. The advanced version of a human-interest story such as \textit{Switched Babies} (grade 9.0) is predicted intermediate, while the intermediate version of a report on violence against women, full of statistics and institutional names (grade 12.2), is predicted advanced. The newer ``WNL'' texts and the remaining texts have similar observed error rates (30\% vs.\ 26\%).
+
+The features that most often push toward the wrong class are content-dependent ratios---proper-noun share (the top wrong-way feature in 16 of 130 errors), noun share and lexical density---alongside sentence-length variability and parse depth. A text about a person or a country has many names regardless of level; a text with a literary style (\textit{the Pope resigned ``like an elderly labourer who can no longer ignore the pains in his back''}) has many nouns regardless of level. These ratios help on average but mislead on articles whose topic sets them far from the norm. This is consistent with the split check: article-specific properties can influence an estimate of reading level, most strongly for the content-sensitive character n-gram model.
+
+\section{Discussion}
+
+\paragraph{Where our system sits.}
+With 27 features, our classifier (70--71\%) sits just below the feature sets of similar size reported by \citet{vajjala2018onestop}: 72.5\% for 29 lexical-variation and POS features and 73.9\% for 28 syntactic ones. Adding the word count (78--79\%) brings its observed accuracy close to their 155-feature SVM (78.1\%) and the 255-feature logistic regression of \citet{lee2021pushing} (77.8\%). These comparisons are approximate: the protocols, folds and feature definitions differ, and the published studies do not report article-grouped splits.
+
+\paragraph{Towards stronger systems.}
+Three directions merit investigation. First, adding document length improves accuracy in our experiments, but its usefulness may depend on the editorial practices of OneStopEnglish. Second, additional linguistic features, such as the broader lexical and semantic measurements used in prior work, could capture information beyond our six groups. Third, contextual representations and hybrid models are promising: \citet{lee2021pushing} report 96.5\% for RoBERTa and 96.8\% for BART before hybridisation, and 99.0\% for their best hybrid. Their transformer inputs are limited to 512 tokens, so the gap cannot simply be attributed to access to the entire text. We have not reproduced those systems and cannot explain the difference. Evaluating them on the cleaned corpus with article-grouped splits would help separate the effects of model architecture, data version and evaluation protocol. The damaged intermediate files (\S\ref{sec:data}) also provide a possible shortcut, but we do not know which files were used in earlier experiments or whether their scores were affected.
+
+\paragraph{Classification versus ranking.}
+Ranking the versions of one article and classifying a text on its own are very different problems on this corpus. The first is close to solved by text length alone; the second is harder, and our features do not fully account for variation in difficulty across stories. For placing unseen texts on a common scale, cross-article comparisons are particularly relevant. In our experiments, a model trained on absolute levels achieves higher cross-article ranking accuracy than one trained on within-article pairs.
+
+\section{Conclusion}
+
+On OneStopEnglish under article-grouped evaluation, 27 interpretable features we implemented ourselves classify texts as elementary, intermediate or advanced with 70--71\% accuracy, 14--20 percentage points better than Flesch-Kincaid, with no statistically clear accuracy difference from a character n-gram SVM. Sentence length and syntax carry the most signal on their own, and vocabulary removal gives the clearest evidence of a performance loss. Most errors involve the intermediate level, and our error analysis suggests that article-specific difficulty contributes to these confusions. Contrary to our expectation, ordinary stratified folds substantially lower character n-gram accuracy; its accuracy falls with each differently labelled sibling in training, and almost all of its errors predict a sibling's label. Ranking versions of the same story is nearly trivial for the methods tested, while cross-article ranking is more challenging. Finally, we identify and repair two corpus defects and release the cleaned corpus, fixed article-grouped splits and all code.
+
+\section*{Limitations}
+
+We evaluate on a single corpus of 189 articles. The test set has 38 articles, so test intervals are wide (about $\pm$8 points) and small observed differences between systems are uncertain; we planned a cross-corpus test on CLEAR \citep{crossley2023clear} but did not run it. Our syntactic features come from spaCy's small English model, whose parses of simplified news text we did not check by hand. The connective list is our own, covers only frequent single- and multi-word connectives, and matches ambiguous words such as \textit{while}, \textit{since} and \textit{still} regardless of their sense. Hyper-parameter tuning was limited to the regularisation strength, and the selected value varied across folds (Appendix~\ref{app:repro}). We use teacher-assigned levels as the reference labels and do not have independent reader-comprehension measurements. The ranking comparisons share texts, and we do not report confidence intervals for ranking differences. Finally, the effect of cross-fold overlap may depend on the model and corpus; it may differ on corpora where related texts share a label.
+
+\section*{Code and Data Availability}
+
+Code, the cleaned corpus, the fixed test split and fold assignments, all raw results (including per-text predictions) and the scripts that produce every table and figure are available at \repourl{}. The cleaned texts are derived from OneStopEnglish \citep{vajjala2018onestop} and are distributed under the original CC BY-SA 4.0 licence with attribution.
+
+\section*{Team Contributions}
+
+All three authors met weekly with our TA mentor, contributed to the project design, and reviewed every section of the paper.
+
+\textbf{Mohammed Alkhatib} led the data pipeline: discovered and fixed the two corpus problems (stripped intermediate files and the duplicated text), built the article-grouped splits, and implemented the syntax and lexical-variation features; ran the split-check experiment (\S\ref{sec:split}); wrote Sections 3 and 5.3.
+
+\textbf{Alpartun Gunhan} implemented the word-length, sentence-length and vocabulary features and the Flesch-Kincaid baseline; ran the ablation study (\S\ref{sec:ablation}); wrote Sections 4 and 5.2.
+
+\textbf{Jason Legarda} implemented the pairwise ranking experiment (\S4.2, \S5.4), the character n-gram SVM and the bootstrap confidence intervals; led the error analysis (\S\ref{sec:errors}); wrote Sections 1, 2 and 7.
+
+\textbf{Use of AI assistance.} We used Claude (Anthropic) to help identify candidate datasets and related work, to draft and structure the project proposal, assist in running experiments, and write the bulk of the paper in LaTeX. We also used ChatGPT (OpenAI) for editorial review, checking consistency of reported results and revising the manuscript.
+
+\bibliography{references}
+
+\appendix
+
+\section{Reproducibility Details}
+\label{app:repro}
+
+\paragraph{Software.} Python with scikit-learn 1.9.1, spaCy 3.8.18 with \texttt{en\_core\_web\_sm} 3.8.0, NLTK 3.10.4 (CMU Pronouncing Dictionary, Punkt), \texttt{wordfreq} 3.1.1, numpy 2.5.4 and pandas 3.1.1; the repository pins all versions.
+
+\paragraph{Randomness.} Seed 42 selects the 38 test articles (a random permutation of the sorted article names), the shuffled \texttt{GroupKFold} and \texttt{StratifiedKFold} assignments, the inner 5-fold CV splits and the bootstrap resamples. The linear SVM uses \texttt{random\_state}=0. The fold assignment of every text is stored in the released corpus file.
+
+\paragraph{Training-only fitting.} Feature standardisation and the TF-IDF vectoriser are steps of a scikit-learn pipeline, so they are re-fitted on the training part of every outer and inner split. The two cut-offs of the length and Flesch-Kincaid baselines are learned on training texts only. For the pairwise ranker, features are standardised with statistics from the training texts of each fold.
+
+\paragraph{Hyper-parameters.} Three-class logistic regression: L2 penalty, lbfgs solver, multinomial loss, at most 5,000 iterations, $C$ from $\{0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1, 10\}$ chosen by inner CV accuracy. The values selected in the five outer dev folds were 0.01, 0.1, 1, 0.03 and 10, and $C{=}0.3$ when tuning on all dev articles. Linear SVM: $C$ from $\{0.1, 1, 10, 100\}$; 100 was selected in four folds and 10 in one. Pairwise logistic regression: no intercept, $C$ from $\{0.001, 0.01, 0.1, 1, 10\}$. Inner CV is article-grouped for grouped experiments and stratified for the split check.
+
+\paragraph{Ranking ties.} For the longer-text, Flesch-Kincaid and expected-level rankers, a pair with equal scores counts as 0.5 correct. The pairwise logistic regression outputs a hard decision.
+
+\paragraph{Bootstrap.} Per-article confusion matrices are summed over 10,000 resamples of articles drawn with replacement; accuracy and macro-F1 are recomputed from each summed matrix, and the CI is the 2.5th--97.5th percentile. Paired differences use the same resamples for both systems.
+
+\paragraph{Variance decomposition.} For the Flesch-Kincaid grade $g_{al}$ of article $a$ and level $l$, we split the total sum of squares around the grand mean into article-mean, level-mean and residual parts. Because every article has exactly one text per level, the three parts sum to the total: 61.0\% article, 31.4\% level, 7.6\% residual.
+
+\section{Feature Definitions}
+\label{app:features}
+
+\paragraph{Tokens.} Words are NLTK tokens matching \texttt{[A-Za-z]+([-'][A-Za-z]+)*}, excluding \textit{n't}. Sentences with no words are dropped.
+
+\paragraph{Syllables.} We use the first CMU pronunciation of a word (looked up in lower case, retrying without apostrophes), counting stressed and unstressed vowels. Hyphenated words are split and their parts summed. A word not in the dictionary gets one syllable per group of vowels (\textit{a, e, i, o, u, y}), minus one for a silent final \textit{e} (not after \textit{l}, \textit{e} or \textit{y}), with a minimum of one.
+
+\paragraph{Vocabulary.} Words are lower-cased. The 3,000 most frequent words are \texttt{wordfreq}'s English top-3,000 list; Zipf frequencies come from \texttt{wordfreq} (Zipf $<3$ is rarer than about one per million words).
+
+\paragraph{Lexical variation.} TTR uses lower-cased words. Mean segmental TTR averages TTR over consecutive non-overlapping 100-word windows; a final partial window is ignored. POS ratios are shares of spaCy tokens that are not punctuation or whitespace. Lexical density is the share of NOUN, VERB, ADJ and ADV tokens (proper nouns excluded).
+
+\paragraph{Syntax.} Sentences come from spaCy. Parse depth is the largest distance from any token to the root of its sentence, averaged over sentences. Clausal dependents count tokens with labels advcl, ccomp, csubj, csubjpass, acl and relcl per sentence. The passive-sentence rate is the share of sentences containing nsubjpass, auxpass or csubjpass. Dependency distance is the mean absolute position difference between a non-root token and its head. Noun premodifiers count amod, compound and nummod children of NOUN and PROPN tokens.
+
+\paragraph{Sentence length.} The SD is the population standard deviation of words per sentence.
+
+\section{Connective List}
+\label{app:connectives}
+
+Connectives are matched as whole words or phrases in the lower-cased text, longest first.
+\textbf{Contrast (17):} however, although, though, even though, whereas, while, nevertheless, nonetheless, despite, in spite of, on the other hand, instead, yet, but, in contrast, on the contrary, still.
+\textbf{Cause (11):} because, since, therefore, thus, hence, consequently, as a result, so that, due to, accordingly, for this reason.
+\textbf{Addition (9):} moreover, furthermore, in addition, also, besides, additionally, as well as, likewise, similarly.
+\textbf{Time (10):} meanwhile, afterwards, subsequently, until, before, after, when, once, eventually, previously.
+
+\end{document}
