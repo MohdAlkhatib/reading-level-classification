@@ -18,21 +18,24 @@ Group 23 NLP project: classifying news texts as elementary, intermediate or adva
 
 - **Feature groups:** sentence length (61.1% alone) and syntax (59.2%) are strongest alone; vocabulary
   is the only group whose removal clearly hurts (−3.8 points).
-- **Split check:** ordinary stratified folds *lower* accuracy, because an article's other versions
-  always have a different label. The char n-gram SVM falls from 73.3% to 25.8%, below chance.
+- **Split check:** ordinary stratified folds do not inflate accuracy here. The char n-gram SVM falls
+  from 73.3% to 25.8%, below chance. Its accuracy drops as more of a text's sibling versions (which
+  always carry a different label) are in training, and 325 of its 336 errors predict a sibling's
+  label, which is consistent with, but does not prove, the model being pulled towards sibling labels.
 - **Ranking:** ordering the 3 versions of one article is ~99% for every method, including "the
   longer text is harder"; across different articles the methods separate (83–89%).
-- **Corpus problem:** the release's top-level intermediate files have all punctuation stripped,
-  which leaks the label. We use the intact copy; see `data/processed/preprocessing_report.md`.
+- **Corpus problem:** the release's top-level intermediate files have all non-ASCII characters
+  stripped, a potential label shortcut. We use the intact copy; see `data/processed/preprocessing_report.md`.
 
 ## Reproduce
 
 ```bash
-python3 -m venv .venv
+python3 -m venv .venv                     # Python 3.11 or later
 .venv/bin/pip install -r requirements.txt
 # NLTK data (on macOS python.org builds, prefix with SSL_CERT_FILE=$(.venv/bin/python -m certifi))
 .venv/bin/python -c "import nltk; [nltk.download(p) for p in ['cmudict','punkt','punkt_tab']]"
-git clone --depth 1 https://github.com/nishkalavallabhi/OneStopEnglishCorpus.git data/raw/OneStopEnglishCorpus
+git clone https://github.com/nishkalavallabhi/OneStopEnglishCorpus.git data/raw/OneStopEnglishCorpus
+git -C data/raw/OneStopEnglishCorpus checkout 37f8db3   # corpus version used in the paper
 
 .venv/bin/python src/preprocess.py        # cleaned corpus + splits  -> data/processed/
 .venv/bin/python src/features.py          # 27 features (~1 min)     -> data/processed/features.csv
