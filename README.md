@@ -1,5 +1,7 @@
 # Reading-Level Classification on OneStopEnglish
 
+**Paper authors:** Mohammed Alkhatib, Alpartun Gunhan, and Jason Legarda.
+
 Group 23 NLP project: classifying news texts as elementary, intermediate or advanced with
 27 hand-built linguistic features, evaluated on article-grouped splits.
 
